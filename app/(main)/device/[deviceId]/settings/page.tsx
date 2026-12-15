@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { getUser, isSubAdmin, isSupervisor } from '@/utils/auth'
 import AddSupervisorModal from '@/components/AddSupervisorModal'
-import { getDeviceType } from '@/utils/deviceTypes'
+import { getDeviceType, isDefrostUnit, hasMlh250Cycle, DEFROST_MACHINES } from '@/utils/deviceTypes'
 import { useIoT } from '@/utils/useIoT'
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://cpanel.backend.mechair.co.in/api'
@@ -26,7 +26,7 @@ interface RecipeStep { days: number; c2h4_ppm: number }
 interface Recipe { id: string; name: string; steps: RecipeStep[] }
 
 // MLH types
-type MlhTabType = 'timings' | 'manual' | 'cycle' | 'calibration' | 'enabled-rooms' | 'limits'
+type MlhTabType = 'timings' | 'manual' | 'cycle' | 'defrost' | 'calibration' | 'enabled-rooms' | 'limits'
 type MlhRoomType = string
 interface MlhRoomSettings {
   compDelayTime: TimingField
@@ -801,8 +801,135 @@ function Mlh500ManualTab({ activeRoom, deviceId, readOnly }: { activeRoom: MlhRo
   )
 }
 
+// MLH500 defrost cycle (defrost units only, e.g. MLH50006260104): per machine 1-3,
+// DEFROST runs for the duration after COMP1 has been ON for the "after" time in total.
+interface MlhDefrostSettings { enabled: boolean; afterTime: TimingField; durTime: TimingField }
+const defaultMlhDefrost: MlhDefrostSettings = { enabled: true, afterTime: { value: 2, unit: 'hr' }, durTime: { value: 5, unit: 'min' } }
+
+function MlhDefrostTab({ activeRoom, deviceId, readOnly }: { activeRoom: MlhRoomType; deviceId: string; readOnly?: boolean }) {
+  const unitNames: TimeUnit[] = ['sec', 'min', 'hr']
+  const unitMap: Record<string, number> = { sec: 0, min: 1, hr: 2 }
+  const rooms: MlhRoomType[] = Array.from({ length: DEFROST_MACHINES }, (_, i) => `Room ${i + 1}`)
+  const toField = (v: any, u: any, def: TimingField): TimingField => ({
+    value: typeof v === 'number' && v > 0 ? v : def.value,
+    unit: typeof u === 'number' ? (unitNames[u] ?? def.unit) : (unitNames.includes(u) ? u : def.unit),
+  })
+  const parse = (raw: any): MlhDefrostSettings => ({
+    enabled: raw?.enabled !== false,
+    afterTime: toField(raw?.afterValue, raw?.afterUnit, defaultMlhDefrost.afterTime),
+    durTime: toField(raw?.durValue, raw?.durUnit, defaultMlhDefrost.durTime),
+  })
+  const [settings, setSettings] = useState<Record<MlhRoomType, MlhDefrostSettings>>(
+    Object.fromEntries(rooms.map(r => [r, { ...defaultMlhDefrost }])) as Record<MlhRoomType, MlhDefrostSettings>)
+  // Save stays locked until the device's own values have reached the cloud,
+  // so defaults can never overwrite the settings running on site.
+  const [fromDevice, setFromDevice] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    fetch(`${API}/devices/${deviceId}/settings/defrost-timings`).then(r => r.json()).then(data => {
+      const incoming = data?.data?.defrostSettings
+      if (data.success && incoming && Object.keys(incoming).length > 0) {
+        setSettings(prev => { const u = { ...prev }; for (const room of rooms) { if (incoming[room]) u[room] = parse(incoming[room]) } return u })
+        setFromDevice(true)
+      }
+      setLoaded(true)
+    }).catch(() => setLoaded(true))
+  }, [deviceId])
+
+  useIoT(
+    [`devices/${deviceId}/settings/defrost-timings`],
+    useCallback(({ payload }) => {
+      // Device sends the SHORT format: {"d":"after,u,dur,u,en;after,u,dur,u,en;after,u,dur,u,en"}
+      if (typeof payload?.d !== 'string') return
+      const groups = payload.d.split(';')
+      let any = false
+      setSettings(prev => {
+        const u = { ...prev }
+        rooms.forEach((room, i) => {
+          const g = groups[i]
+          if (!g) return
+          const v = g.split(',').map(Number)
+          if (v.length !== 5 || v.some(n => isNaN(n))) return
+          u[room] = parse({ afterValue: v[0], afterUnit: v[1], durValue: v[2], durUnit: v[3], enabled: v[4] !== 0 })
+          any = true
+        })
+        return u
+      })
+      if (any) setFromDevice(true)
+    }, [])
+  )
+
+  const handleSave = async () => {
+    for (const room of rooms) {
+      const s = settings[room]
+      if ([s.afterTime, s.durTime].some(f => !f.value || f.value < 1 || f.value > 999)) {
+        setError(`${room.replace(/Room/gi, 'Machine')}: values must be 1 to 999`)
+        return
+      }
+    }
+    setError('')
+    const payload: Record<string, any> = {}
+    for (const room of rooms) {
+      const s = settings[room]
+      payload[room] = {
+        afterValue: s.afterTime.value, afterUnit: unitMap[s.afterTime.unit] ?? 2,
+        durValue: s.durTime.value, durUnit: unitMap[s.durTime.unit] ?? 1,
+        enabled: s.enabled,
+      }
+    }
+    try {
+      setSaving(true)
+      const res = await fetch(`${API}/devices/${deviceId}/settings/defrost-timings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ defrostSettings: payload }) })
+      if (!res.ok) throw new Error(`Save failed (${res.status})`)
+      setSaved(true); setTimeout(() => setSaved(false), 2000)
+    } catch (e: any) {
+      setError(e?.message || 'Save failed')
+    } finally { setSaving(false) }
+  }
+
+  if (!loaded) return <div className="text-center py-8 text-gray-400">Loading...</div>
+  const roomNo = parseInt(String(activeRoom).replace(/\D/g, ''), 10)
+  if (!(roomNo >= 1 && roomNo <= DEFROST_MACHINES)) {
+    return <div className="px-3 sm:px-8 py-6 text-sm text-gray-500">This machine has no defrost.</div>
+  }
+  const cur = settings[activeRoom] ?? defaultMlhDefrost
+  const set = (key: 'afterTime' | 'durTime', val: Partial<TimingField>) =>
+    setSettings(p => ({ ...p, [activeRoom]: { ...(p[activeRoom] ?? defaultMlhDefrost), [key]: { ...(p[activeRoom] ?? defaultMlhDefrost)[key], ...val } } }))
+  const setEnabled = (val: boolean) => setSettings(p => ({ ...p, [activeRoom]: { ...(p[activeRoom] ?? defaultMlhDefrost), enabled: val } }))
+  return (
+    <div className="px-3 sm:px-8 py-4 sm:py-6">
+      <p className="text-sm text-gray-500 mb-5">In AUTO mode, COMP1 ON time is added up. When the total reaches "Defrost after", FAN, COMP1 and COMP2 go OFF and DEFROST runs for "Defrost duration". Then the total starts again from 0.</p>
+      {!fromDevice && (
+        <p className="mb-5 text-sm font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+          Waiting for the device to send its defrost settings. Save is locked until then, so the settings on site are not overwritten.
+        </p>
+      )}
+      <div className="space-y-5 max-w-xl">
+        <div className="flex items-center gap-3">
+          <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Defrost Cycle</p>
+          <button type="button" disabled={readOnly} onClick={() => !readOnly && setEnabled(!cur.enabled)}
+            className={`relative inline-flex h-7 w-14 items-center rounded-full transition-colors ${cur.enabled ? 'bg-emerald-600' : 'bg-gray-300'} ${readOnly ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}>
+            <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${cur.enabled ? 'translate-x-8' : 'translate-x-1'}`} />
+          </button>
+          <span className={`text-xs font-semibold ${cur.enabled ? 'text-emerald-700' : 'text-gray-400'}`}>{cur.enabled ? 'Defrost ON' : 'Defrost OFF'}</span>
+        </div>
+        <div className={cur.enabled ? 'space-y-5' : 'space-y-5 opacity-50'}>
+          <TimingRow label="Defrost after:" field={cur.afterTime} readOnly={readOnly} onChange={u => set('afterTime', u)} />
+          <TimingRow label="Defrost duration:" field={cur.durTime} readOnly={readOnly} onChange={u => set('durTime', u)} />
+        </div>
+      </div>
+      {error && <p className="pt-4 text-sm font-semibold text-red-600">{error}</p>}
+      {!readOnly && <div className="pt-6"><SaveButton saving={saving} saved={saved} onClick={handleSave} disabled={!fromDevice} /></div>}
+    </div>
+  )
+}
+
 // MLH500 compressor cycle time: max ON time, then forced OFF (rest) time, per compressor
-function Mlh500CycleTab({ activeRoom, deviceId, readOnly }: { activeRoom: MlhRoomType; deviceId: string; readOnly?: boolean }) {
+function Mlh500CycleTab({ activeRoom, deviceId, readOnly, singleComp }: { activeRoom: MlhRoomType; deviceId: string; readOnly?: boolean; singleComp?: boolean }) {
   const unitNames: TimeUnit[] = ['sec', 'min', 'hr']
   const unitMap: Record<string, number> = { sec: 0, min: 1, hr: 2 }
   const toField = (v: any, u: any, def: TimingField): TimingField => {
@@ -907,10 +1034,10 @@ function Mlh500CycleTab({ activeRoom, deviceId, readOnly }: { activeRoom: MlhRoo
   return (
     <div className="px-3 sm:px-8 py-4 sm:py-6">
       <p className="text-sm text-gray-500 mb-5">In AUTO mode, if a compressor runs for the full ON time without reaching its setpoint, it is switched OFF for the OFF time to rest, then starts again. Turn the switch OFF to let that compressor run until its setpoint as before.</p>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-x-12 gap-y-6 items-start">
+      <div className={`grid grid-cols-1 ${singleComp ? '' : 'lg:grid-cols-2'} gap-x-12 gap-y-6 items-start`}>
         <div className="space-y-5">
           <div className="flex items-center gap-3">
-            <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Comp1 Cooling</p>
+            <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest">{singleComp ? 'Compressor' : 'Comp1 Cooling'}</p>
             <Toggle on={cur.comp1Enabled} onChange={v => setEnabled('comp1Enabled', v)} />
             <span className={`text-xs font-semibold ${cur.comp1Enabled ? 'text-emerald-700' : 'text-gray-400'}`}>{cur.comp1Enabled ? 'Cycle time ON' : 'Cycle time OFF'}</span>
           </div>
@@ -919,7 +1046,7 @@ function Mlh500CycleTab({ activeRoom, deviceId, readOnly }: { activeRoom: MlhRoo
             <TimingRow label="Rest OFF Time:" field={cur.comp1OffTime} readOnly={readOnly} onChange={u => set('comp1OffTime', u)} />
           </div>
         </div>
-        <div className="space-y-5">
+        {!singleComp && <div className="space-y-5">
           <div className="flex items-center gap-3">
             <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Comp2 Heating</p>
             <Toggle on={cur.comp2Enabled} onChange={v => setEnabled('comp2Enabled', v)} />
@@ -929,7 +1056,7 @@ function Mlh500CycleTab({ activeRoom, deviceId, readOnly }: { activeRoom: MlhRoo
             <TimingRow label="Max ON Time:" field={cur.comp2OnTime} readOnly={readOnly} onChange={u => set('comp2OnTime', u)} />
             <TimingRow label="Rest OFF Time:" field={cur.comp2OffTime} readOnly={readOnly} onChange={u => set('comp2OffTime', u)} />
           </div>
-        </div>
+        </div>}
       </div>
       {error && <p className="pt-4 text-sm font-semibold text-red-600">{error}</p>}
       {!readOnly && <div className="pt-6"><SaveButton saving={saving} saved={saved} onClick={handleSave} /></div>}
@@ -1847,6 +1974,8 @@ export default function SettingsPage() {
   const isMlh500 = deviceType.prefix === 'mlh500'
   const isMlh = deviceType.prefix === 'mlh' || isMlh500
   const isCsm = deviceType.prefix === 'csm'
+  const isDefrost = isMlh500 && isDefrostUnit(deviceId)                // e.g. MLH50006260104
+  const isMlh250Cycle = !isMlh500 && isMlh && hasMlh250Cycle(deviceId)  // e.g. MLH06260101
 
   // Tab state — EMS, MLH or CSM
   const [activeEmsTab, setActiveEmsTab] = useState<EmsTabType>('timings')
@@ -1888,7 +2017,8 @@ export default function SettingsPage() {
   const mlhTabs: { key: MlhTabType; label: string; short: string }[] = [
     { key: 'timings', label: 'Setpoint & Timings', short: 'Setpoints' },
     { key: 'manual', label: 'Manual Settings', short: 'Manual' },
-    ...(isMlh500 ? [{ key: 'cycle' as MlhTabType, label: 'Cycle Time', short: 'Cycle' }] : []),
+    ...((isMlh500 && !isDefrost) || isMlh250Cycle ? [{ key: 'cycle' as MlhTabType, label: 'Cycle Time', short: 'Cycle' }] : []),
+    ...(isDefrost ? [{ key: 'defrost' as MlhTabType, label: 'Defrost Cycle', short: 'Defrost' }] : []),
     { key: 'calibration', label: 'Calibration', short: 'Calibrate' },
     { key: 'enabled-rooms', label: 'Enable Machines', short: 'Machines' },
     { key: 'limits', label: 'Email & Hooter Limits', short: 'Limits' },
@@ -1982,7 +2112,9 @@ export default function SettingsPage() {
         {isMlh500 && activeMlhTab === 'timings' && <Mlh500TimingsTab activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
         {isMlh && !isMlh500 && activeMlhTab === 'manual' && <MlhManualTab key={`manual-${activeMlhRoom}`} activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
         {isMlh500 && activeMlhTab === 'manual' && <Mlh500ManualTab key={`manual500-${activeMlhRoom}`} activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
-        {isMlh500 && activeMlhTab === 'cycle' && <Mlh500CycleTab activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
+        {isMlh500 && !isDefrost && activeMlhTab === 'cycle' && <Mlh500CycleTab activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
+        {isMlh250Cycle && activeMlhTab === 'cycle' && <Mlh500CycleTab activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} singleComp />}
+        {isDefrost && activeMlhTab === 'defrost' && <MlhDefrostTab activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
         {isMlh && activeMlhTab === 'calibration' && <MlhCalibrationTab key={`mlh-calib-${activeMlhRoom}`} activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
         {isMlh && activeMlhTab === 'enabled-rooms' && <MlhEnabledRoomsTab deviceId={deviceId} readOnly={readOnly} />}
         {isMlh && activeMlhTab === 'limits' && <MlhLimitsTab activeRoom={activeMlhRoom} deviceId={deviceId} readOnly={readOnly} />}
