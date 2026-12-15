@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useRef, useCallback, useEffect } from 'react'
-import { getDeviceType } from '@/utils/deviceTypes'
+import { getDeviceType, isDefrostUnit, DEFROST_MACHINES } from '@/utils/deviceTypes'
 
 interface RangeReading {
     timestamp: string
@@ -745,7 +745,7 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                         const mh = isFinite(rm.CO2) ? rm.CO2 : (isFinite(rm.humidity) ? rm.humidity : 0)
                         row[`M${m} Temp (°C)`] = parseFloat(mt.toFixed(2))
                         row[`M${m} Humid (%)`] = parseFloat(mh.toFixed(2))
-                        if (deviceId.toLowerCase().startsWith('mlh500')) {
+                        if (deviceId.toLowerCase().startsWith('mlh500') && !isDefrostUnit(deviceId)) {
                           const vfdVal = rm?.vfd ?? 0
                           row[`M${m} VFD (%)`] = parseFloat((isFinite(vfdVal) ? vfdVal : 0).toFixed(1))
                         }
@@ -760,9 +760,12 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                     if (!isMlh) row['CO₂ (ppm)'] = parseFloat(extractMetric(r, roomKey, 'CO2').toFixed(2))
                     row['Humidity (%)'] = parseFloat((isMlh ? extractMetric(r, roomKey, 'CO2') : extractMetric(r, roomKey, 'O2')).toFixed(2))
                     if (!isMlh) row['C₂H₄ / Ethylene (ppm)'] = parseFloat(extractMetric(r, roomKey, 'C2H4').toFixed(2))
-                    if (deviceId.toLowerCase().startsWith('mlh500')) {
+                    if (deviceId.toLowerCase().startsWith('mlh500') && !isDefrostUnit(deviceId)) {
                       const vfdVal = room?.vfd ?? 0
                       row['VFD (%)'] = parseFloat((isFinite(vfdVal) ? vfdVal : 0).toFixed(1))
+                    }
+                    if (isDefrostUnit(deviceId) && Number(roomIdx) >= 1 && Number(roomIdx) <= DEFROST_MACHINES) {
+                      row['Defrost'] = room?.defrost === undefined ? '' : (room.defrost ? 'ON' : 'OFF')
                     }
                     row['Event'] = ''
                 }
