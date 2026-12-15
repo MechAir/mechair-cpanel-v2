@@ -130,3 +130,21 @@ export function getRoomLabels(deviceType: DeviceTypeConfig): string[] {
 export function getRoomIds(deviceType: DeviceTypeConfig): string[] {
   return Array.from({ length: deviceType.rooms }, (_, i) => `room-${i + 1}`)
 }
+
+// ==================== PER-UNIT FEATURES ====================
+// Exact device IDs only - every other unit keeps its current screens unchanged.
+
+// MLH500 units with the DEFROST relay + defrost cycle (no VFD, no compressor cycle time)
+export const DEFROST_UNITS: string[] = ['MLH50006260104']
+// Machines that have a DEFROST relay on those units
+export const DEFROST_MACHINES = 3
+// MLH250 units with the compressor cycle time (one compressor per machine)
+export const MLH250_CYCLE_UNITS: string[] = ['MLH06260101']
+
+export function isDefrostUnit(deviceId: string): boolean {
+  return DEFROST_UNITS.includes((deviceId || '').toUpperCase())
+}
+
+export function hasMlh250Cycle(deviceId: string): boolean {
+  return MLH250_CYCLE_UNITS.includes((deviceId || '').toUpperCase())
+}
