@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react'
 import { useRouter, useParams } from 'next/navigation'
 import ReportModal from '@/components/ReportModal'
-import { getDeviceType } from '@/utils/deviceTypes'
+import { getDeviceType, isDefrostUnit } from '@/utils/deviceTypes'
 import { useIoT } from '@/utils/useIoT'
 
 const POLL_INTERVAL_MS = 10000
@@ -1288,7 +1288,7 @@ export default function DetailedGraphsPage() {
   const isMlhDevice = deviceId.toLowerCase().startsWith('mlh')
   const isCsmDevice = deviceId.toLowerCase().startsWith('csm')
   const isMlh500Device = deviceId.toLowerCase().startsWith('mlh500')
-  const vfdDeviceId = isMlh500Device ? deviceId.replace('MLH500', 'VFD500') : ''
+  const vfdDeviceId = isMlh500Device && !isDefrostUnit(deviceId) ? deviceId.replace('MLH500', 'VFD500') : ''
 
   // Use MLH/CSM metric labels (Humidity instead of Carbon, etc.)
   if (isCsmDevice) {
@@ -1395,7 +1395,7 @@ export default function DetailedGraphsPage() {
 
         setLiveStatus('connected')
         // MLH500: seed VFD from standalone device
-        if (getDeviceType(deviceId).prefix === 'mlh500') {
+        if (getDeviceType(deviceId).prefix === 'mlh500' && !isDefrostUnit(deviceId)) {
           const vfdId = deviceId.replace('MLH500', 'VFD500')
           try {
             const vfdRes = await fetch(`${API_BASE}/devices/${vfdId}/readings/range?${params.toString()}`)
@@ -1819,7 +1819,7 @@ export default function DetailedGraphsPage() {
         }
 
         // VFD graph — MLH500 only, not on alarm page
-  const isMlh500 = dt.prefix === 'mlh500'
+  const isMlh500 = dt.prefix === 'mlh500' && !isDefrostUnit(deviceId)   // units without VFD (e.g. MLH50006260104) get no VFD graph
   const vfdDeviceId = isMlh500 ? deviceId.replace('MLH500', 'VFD500') : ''
         if (isMlh500 && !isAlarmPage) topCards.push(
           <MetricGraph key="vfd" metricKey="vfd" data={allData.vfd} triggers={emptyTriggers} labels={allData.labels}
