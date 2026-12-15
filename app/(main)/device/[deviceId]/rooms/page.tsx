@@ -3,7 +3,7 @@ import { getUser } from '@/utils/auth'
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useRouter, useParams } from 'next/navigation'
 import { useToast, ToastContainer } from '@/components/useToast'
-import { getDeviceType } from '@/utils/deviceTypes'
+import { getDeviceType, isDefrostUnit, DEFROST_MACHINES } from '@/utils/deviceTypes'
 import { useIoT } from '@/utils/useIoT'
 
 // ── Interfaces ────────────────────────────────────────────────────────────────
@@ -27,6 +27,8 @@ interface RoomData {
   comp1On?: boolean
   comp2On?: boolean
   vfd?: number
+  // Defrost units only (e.g. MLH50006260104)
+  defrostOn?: boolean
   // Recipe runtime status (sent from ESP32)
   recipeName?: string | null
   recipeStep?: number
@@ -251,14 +253,16 @@ function MlhRoomCard({ room, isManual, hasPendingComp, hasPendingSov, hasPending
   )
 }
 
-function Mlh500MachineCard({ room, isManual, hasPendingChange, pendingOff, onToggleFan, onToggleComp1, onToggleComp2 }: {
+function Mlh500MachineCard({ room, isManual, hasPendingChange, pendingOff, onToggleFan, onToggleComp1, onToggleComp2, noVfd, showDefrost, onToggleDefrost }: {
   room: RoomData; isManual: boolean; hasPendingChange?: boolean; pendingOff?: boolean
   onToggleFan: (e: React.MouseEvent) => void; onToggleComp1: (e: React.MouseEvent) => void; onToggleComp2: (e: React.MouseEvent) => void
+  noVfd?: boolean; showDefrost?: boolean; onToggleDefrost?: (e: React.MouseEvent) => void
 }) {
   const bg = isManual ? 'bg-[#14532D] opacity-90' : pendingOff ? 'bg-[#14532D]' : room.isOn ? 'bg-[#1D6B35]' : 'bg-[#14532D]'
   const fanOn = (isManual || room.isOn) ? (room.fanOn ?? false) : false
   const comp1On = (isManual || room.isOn) ? (room.comp1On ?? false) : false
   const comp2On = (isManual || room.isOn) ? (room.comp2On ?? false) : false
+  const defrostOn = room.defrostOn ?? false
   return (
     <div className={`${bg} rounded-xl shadow-lg p-4 w-full text-white transition-all duration-300 hover:scale-[1.02] relative`}>
       {hasPendingChange && <span className="absolute top-3 right-3 h-2 w-2 rounded-full bg-amber-400 shadow" />}
@@ -271,10 +275,10 @@ function Mlh500MachineCard({ room, isManual, hasPendingChange, pendingOff, onTog
         </div>
         <div className={`w-3 h-3 rounded-full ${isManual ? 'bg-white/30' : room.isOn ? 'bg-green-400' : 'bg-red-400'}`} />
       </div>
-      <div className="grid grid-cols-3 gap-2 mb-3">
+      <div className={`grid ${noVfd ? 'grid-cols-2' : 'grid-cols-3'} gap-2 mb-3`}>
         <div className="bg-white/10 rounded-lg p-2"><p className="text-white/60 text-[10px]">Temperature</p><p className="text-white font-semibold text-sm">{room.temp?.toFixed(1) ?? '--'}°C</p></div>
         <div className="bg-white/10 rounded-lg p-2"><p className="text-white/60 text-[10px]">Humidity</p><p className="text-white font-semibold text-sm">{room.humid?.toFixed(1) ?? '--'}%</p></div>
-        <div className="bg-white/10 rounded-lg p-2"><p className="text-white/60 text-[10px]">VFD</p><p className="text-white font-semibold text-sm">{room.vfd?.toFixed(1) ?? '--'}%</p></div>
+        {!noVfd && <div className="bg-white/10 rounded-lg p-2"><p className="text-white/60 text-[10px]">VFD</p><p className="text-white font-semibold text-sm">{room.vfd?.toFixed(1) ?? '--'}%</p></div>}
       </div>
       {isManual ? (
         <div className="flex gap-2">
@@ -290,12 +294,19 @@ function Mlh500MachineCard({ room, isManual, hasPendingChange, pendingOff, onTog
             className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors ${comp2On ? 'bg-orange-500 text-white' : 'bg-white/20 text-white/70 hover:bg-white/30'}`}>
             C2 {comp2On ? 'ON' : 'OFF'}
           </button>
+          {showDefrost && (
+            <button onClick={onToggleDefrost}
+              className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-colors ${defrostOn ? 'bg-cyan-500 text-white' : 'bg-white/20 text-white/70 hover:bg-white/30'}`}>
+              DEF {defrostOn ? 'ON' : 'OFF'}
+            </button>
+          )}
         </div>
       ) : (
         <div className="flex gap-2">
           <span className={`flex-1 py-1 rounded-lg text-xs font-semibold text-center ${fanOn ? 'bg-green-500/40 text-green-200' : 'bg-white/10 text-white/40'}`}>Fan {fanOn ? 'ON' : 'OFF'}</span>
           <span className={`flex-1 py-1 rounded-lg text-xs font-semibold text-center ${comp1On ? 'bg-blue-500/40 text-blue-200' : 'bg-white/10 text-white/40'}`}>C1 {comp1On ? 'ON' : 'OFF'}</span>
           <span className={`flex-1 py-1 rounded-lg text-xs font-semibold text-center ${comp2On ? 'bg-orange-500/40 text-orange-200' : 'bg-white/10 text-white/40'}`}>C2 {comp2On ? 'ON' : 'OFF'}</span>
+          {showDefrost && <span className={`flex-1 py-1 rounded-lg text-xs font-semibold text-center ${defrostOn ? 'bg-cyan-500/40 text-cyan-200' : 'bg-white/10 text-white/40'}`}>DEF {defrostOn ? 'ON' : 'OFF'}</span>}
         </div>
       )}
     </div>
@@ -343,11 +354,12 @@ function CsmUnitCard({ room, isManual, isFailed, hasPendingComp, hasPendingFan, 
   )
 }
 
-function ManualDosingModal({ rooms, pendingRelay1, pendingRelay2, pendingRelay3, relay1Label, relay2Label, relay3Label, onConfirm, onCancel }: {
+function ManualDosingModal({ rooms, pendingRelay1, pendingRelay2, pendingRelay3, pendingDefrost, relay1Label, relay2Label, relay3Label, onConfirm, onCancel }: {
   rooms: RoomData[]
   pendingRelay1: Record<string, boolean>
   pendingRelay2: Record<string, boolean>
   pendingRelay3?: Record<string, boolean>
+  pendingDefrost?: Record<string, boolean>
   relay1Label: string
   relay2Label: string
   relay3Label?: string
@@ -361,7 +373,8 @@ function ManualDosingModal({ rooms, pendingRelay1, pendingRelay2, pendingRelay3,
     const r1Changed = r.id in pendingRelay1 && pendingRelay1[r.id] !== (isMlh500 ? (r.fanOn ?? false) : (isMlh || isCsm) ? r.compOn : r.sovOn)
     const r2Changed = r.id in pendingRelay2 && pendingRelay2[r.id] !== (isMlh500 ? (r.comp1On ?? false) : (isMlh || isCsm) ? r.sovOn : r.exhOn)
     const r3Changed = pendingRelay3 && r.id in pendingRelay3 && pendingRelay3[r.id] !== (r.comp2On ?? false)
-    return r1Changed || r2Changed || r3Changed
+    const dChanged = pendingDefrost && r.id in pendingDefrost && pendingDefrost[r.id] !== (r.defrostOn ?? false)
+    return r1Changed || r2Changed || r3Changed || dChanged
   })
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
@@ -378,6 +391,8 @@ function ManualDosingModal({ rooms, pendingRelay1, pendingRelay2, pendingRelay3,
               const r1Changed = room.id in pendingRelay1 && pendingRelay1[room.id] !== r1Current
               const r2Changed = room.id in pendingRelay2 && pendingRelay2[room.id] !== r2Current
               const r3Changed = pendingRelay3 && room.id in pendingRelay3 && pendingRelay3[room.id] !== r3Current
+              const dCurrent = room.defrostOn ?? false
+              const dChanged = pendingDefrost && room.id in pendingDefrost && pendingDefrost[room.id] !== dCurrent
               return (
                 <div key={room.id} className="bg-gray-50 rounded-lg px-4 py-3 text-sm">
                   <span className="font-medium text-gray-700 block mb-2">{room.name}</span>
@@ -408,6 +423,16 @@ function ManualDosingModal({ rooms, pendingRelay1, pendingRelay2, pendingRelay3,
                         <span className={`px-2 py-0.5 rounded-full font-semibold ${r3Current ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-500'}`}>{r3Current ? 'ON' : 'OFF'}</span>
                         <span>→</span>
                         <span className={`px-2 py-0.5 rounded-full font-semibold ${pendingRelay3![room.id] ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-500'}`}>{pendingRelay3![room.id] ? 'ON' : 'OFF'}</span>
+                      </div>
+                    </div>
+                  )}
+                  {dChanged && (
+                    <div className="flex items-center justify-between text-xs text-gray-500 mt-1">
+                      <span className="uppercase font-semibold">Defrost</span>
+                      <div className="flex items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded-full font-semibold ${dCurrent ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-500'}`}>{dCurrent ? 'ON' : 'OFF'}</span>
+                        <span>→</span>
+                        <span className={`px-2 py-0.5 rounded-full font-semibold ${pendingDefrost![room.id] ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-500'}`}>{pendingDefrost![room.id] ? 'ON' : 'OFF'}</span>
                       </div>
                     </div>
                   )}
@@ -523,6 +548,7 @@ export default function DeviceRoomsPage() {
   const [pendingRelay1, setPendingRelay1] = useState<Record<string, boolean>>({})
   const [pendingRelay2, setPendingRelay2] = useState<Record<string, boolean>>({})
   const [pendingRelay3, setPendingRelay3] = useState<Record<string, boolean>>({})
+  const [pendingDefrost, setPendingDefrost] = useState<Record<string, boolean>>({})   // defrost units only
   const [pendingResetChanges, setPendingResetChanges] = useState<Record<string, Partial<RoomData>>>({})
   const [enabledRooms, setEnabledRooms] = useState<Record<string, boolean>>({})
   const [s7Data, setS7Data] = useState<{ temp: number; humidity: number } | null>(null)
@@ -547,6 +573,8 @@ export default function DeviceRoomsPage() {
   const isMlh500 = deviceType.prefix === 'mlh500'
   const isMlh = deviceType.prefix === 'mlh' || isMlh500
   const isCsm = deviceType.prefix === 'csm'
+  const isDefrost = isMlh500 && isDefrostUnit(deviceId)   // e.g. MLH50006260104: DEFROST relay, no VFD
+  const hasVfd = isMlh500 && !isDefrost
   const relay1Label = isCsm ? 'COMP' : isMlh500 ? 'Fan' : isMlh ? 'Compressor' : 'SOV'
   const relay2Label = isCsm ? 'FAN' : isMlh500 ? 'Comp1' : isMlh ? 'Cooling SOV' : 'Exhaust'
   const relay3Label = isMlh500 ? 'Comp2' : ''
@@ -581,9 +609,9 @@ export default function DeviceRoomsPage() {
     fetchWifi()
   }, [showWifi, deviceId])
 
-  // Check VFD standalone device status (MLH500 only)
+  // Check VFD standalone device status (MLH500 with VFD only)
   useEffect(() => {
-    if (!isMlh500) return
+    if (!hasVfd) return
     const vfdDeviceId = deviceId.replace('MLH500', 'VFD500')
     const checkVfd = async () => {
       try {
@@ -611,7 +639,7 @@ export default function DeviceRoomsPage() {
     checkVfd()
     const interval = setInterval(checkVfd, 30000)
     return () => clearInterval(interval)
-  }, [deviceId, isMlh500])
+  }, [deviceId, hasVfd])
 
   // Pre-fill VFD WiFi modal
   useEffect(() => {
@@ -648,7 +676,7 @@ export default function DeviceRoomsPage() {
         if (!r) return room
         // CSM: relay states (comp/sov) come only from /state topic, not readings — avoids stale relay flash on refresh
         if (isCsm) return { ...room, temp: r.temp ?? room.temp, humid: r.humidity ?? room.humid }
-        if (isMlh500) return { ...room, temp: r.temp ?? room.temp, humid: r.humidity ?? room.humid, vfd: r.vfd ?? room.vfd }
+        if (isMlh500) return { ...room, temp: r.temp ?? room.temp, humid: r.humidity ?? room.humid, vfd: r.vfd ?? room.vfd, ...(isDefrost && r.defrost !== undefined ? { defrostOn: !!r.defrost } : {}) }
         return { ...room, temp: r.temp ?? room.temp, humid: r.humidity ?? room.humid, compOn: r.compressor ?? room.compOn, sovOn: r.sov ?? room.sovOn }
       } else {
         // EMS nested shape: { room1: { temp, CO2, O2, c2h4 } }
@@ -839,6 +867,8 @@ export default function DeviceRoomsPage() {
               ...(r.comp2     !== undefined && { comp2On: r.comp2 }),
               ...(r.comp2On   !== undefined && { comp2On: r.comp2On }),
               ...(r.vfd       !== undefined && { vfd: r.vfd }),
+              ...(r.defrost   !== undefined && { defrostOn: !!r.defrost }),
+              ...(r.defrostOn !== undefined && { defrostOn: !!r.defrostOn }),
               // Recipe fields — pass through if present
               ...(r.recipeName           !== undefined && { recipeName: r.recipeName }),
               ...(r.recipeStep           !== undefined && { recipeStep: r.recipeStep }),
@@ -993,7 +1023,7 @@ export default function DeviceRoomsPage() {
     setShowModeConfirm(false)
     const newMode = isAuto ? 'manual' : 'auto'
     lastModeChangeAt.current = Date.now()   // ignore device echoes for ~5s
-    setIsAuto(!isAuto); setPendingRelay1({}); setPendingRelay2({}); setPendingRelay3({}); setPendingResetChanges({})
+    setIsAuto(!isAuto); setPendingRelay1({}); setPendingRelay2({}); setPendingRelay3({}); setPendingDefrost({}); setPendingResetChanges({})
     try {
       await fetch(`${API_BASE}/devices/${deviceId}/state`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1006,20 +1036,21 @@ pushToast({ type: 'success', title: 'Mode Changed', message: `Switched to ${newM
 
   const handleManualDosingConfirm = async () => {
     setShowManualDosing(false)
-    if (Object.keys(pendingRelay1).length === 0 && Object.keys(pendingRelay2).length === 0 && Object.keys(pendingRelay3).length === 0) return
+    if (Object.keys(pendingRelay1).length === 0 && Object.keys(pendingRelay2).length === 0 && Object.keys(pendingRelay3).length === 0 && Object.keys(pendingDefrost).length === 0) return
     const updated = rooms.map(r => {
       const overrides: Partial<RoomData> = {}
       if (isMlh500) {
         if (r.id in pendingRelay1) overrides.fanOn = pendingRelay1[r.id]
         if (r.id in pendingRelay2) overrides.comp1On = pendingRelay2[r.id]
         if (r.id in pendingRelay3) overrides.comp2On = pendingRelay3[r.id]
+        if (isDefrost && r.id in pendingDefrost) overrides.defrostOn = pendingDefrost[r.id]
       } else {
         if (r.id in pendingRelay1) (isMlh || isCsm) ? (overrides.compOn = pendingRelay1[r.id]) : (overrides.sovOn = pendingRelay1[r.id])
         if (r.id in pendingRelay2) (isMlh || isCsm) ? (overrides.sovOn = pendingRelay2[r.id]) : (overrides.exhOn = pendingRelay2[r.id])
       }
       return Object.keys(overrides).length > 0 ? { ...r, ...overrides } : r
     })
-    setRooms(updated); setPendingRelay1({}); setPendingRelay2({}); setPendingRelay3({})
+    setRooms(updated); setPendingRelay1({}); setPendingRelay2({}); setPendingRelay3({}); setPendingDefrost({})
     await updateRoomsOnServer(updated)
     pushToast({ type: 'success', title: 'Dosing Applied', message: 'Manual dosing settings saved.' })
   }
@@ -1028,16 +1059,17 @@ pushToast({ type: 'success', title: 'Mode Changed', message: `Switched to ${newM
   const displayRooms = rooms.map(room => {
     let r = room
     // Merge VFD from standalone VFD device if available
-    if (isMlh500 && Object.keys(vfdExternalData).length > 0) {
+    if (hasVfd && Object.keys(vfdExternalData).length > 0) {
       const idx = parseInt(room.id.replace('room-', ''), 10)
       if (vfdExternalData[idx] !== undefined) r = { ...r, vfd: vfdExternalData[idx] }
     }
-    if (!isAuto && (room.id in pendingRelay1 || room.id in pendingRelay2 || room.id in pendingRelay3)) {
+    if (!isAuto && (room.id in pendingRelay1 || room.id in pendingRelay2 || room.id in pendingRelay3 || room.id in pendingDefrost)) {
       const overrides: Partial<RoomData> = {}
       if (isMlh500) {
         if (room.id in pendingRelay1) overrides.fanOn = pendingRelay1[room.id]
         if (room.id in pendingRelay2) overrides.comp1On = pendingRelay2[room.id]
         if (room.id in pendingRelay3) overrides.comp2On = pendingRelay3[room.id]
+        if (isDefrost && room.id in pendingDefrost) overrides.defrostOn = pendingDefrost[room.id]
       } else {
         if (room.id in pendingRelay1) (isMlh || isCsm) ? (overrides.compOn = pendingRelay1[room.id]) : (overrides.sovOn = pendingRelay1[room.id])
         if (room.id in pendingRelay2) (isMlh || isCsm) ? (overrides.sovOn = pendingRelay2[room.id]) : (overrides.exhOn = pendingRelay2[room.id])
@@ -1057,7 +1089,7 @@ pushToast({ type: 'success', title: 'Mode Changed', message: `Switched to ${newM
     return r
   })
 
-   const pendingManualCount = Object.keys(pendingRelay1).length + Object.keys(pendingRelay2).length + Object.keys(pendingRelay3).length
+   const pendingManualCount = Object.keys(pendingRelay1).length + Object.keys(pendingRelay2).length + Object.keys(pendingRelay3).length + Object.keys(pendingDefrost).length
   const pendingResetCount = Object.keys(pendingResetChanges).length
 
   // Grid cols: EMS=2 cols (4 rooms), MLH=3 cols (6 rooms)
@@ -1201,6 +1233,7 @@ pushToast({ type: 'success', title: 'Mode Changed', message: `Switched to ${newM
 
       {showManualDosing && (
         <ManualDosingModal rooms={rooms} pendingRelay1={pendingRelay1} pendingRelay2={pendingRelay2} pendingRelay3={pendingRelay3}
+          pendingDefrost={isDefrost ? pendingDefrost : undefined}
           relay1Label={relay1Label} relay2Label={relay2Label} relay3Label={relay3Label}
           onConfirm={handleManualDosingConfirm} onCancel={() => setShowManualDosing(false)} />
       )}
@@ -1292,8 +1325,8 @@ pushToast({ type: 'success', title: 'Mode Changed', message: `Switched to ${newM
           </div>
         </div>
 
-        {/* VFD Standalone Device Status — MLH500 only */}
-        {isMlh500 && vfdDeviceOnline !== null && (
+        {/* VFD Standalone Device Status — MLH500 with VFD only */}
+        {hasVfd && vfdDeviceOnline !== null && (
           <div className="max-w-6xl mb-3">
             <div className={`rounded-xl px-4 py-2.5 flex items-center justify-between ${vfdDeviceOnline ? 'bg-emerald-50 border border-emerald-200' : 'bg-red-50 border border-red-200'}`}>
               <div className="flex items-center gap-3">
@@ -1384,7 +1417,10 @@ pushToast({ type: 'success', title: 'Mode Changed', message: `Switched to ${newM
                   pendingOff={isAuto && pendingResetChanges[room.id]?.isOn === false}
                   onToggleFan={(e) => handleToggleRelay1(room.id, e)}
                   onToggleComp1={(e) => handleToggleRelay2(room.id, e)}
-                  onToggleComp2={(e) => { e.stopPropagation(); setPendingRelay3(prev => { const cur = room.id in prev ? prev[room.id] : (room.comp2On ?? false); const orig = room.comp2On ?? false; if (!cur === orig) { const n = {...prev}; delete n[room.id]; return n } return {...prev, [room.id]: !cur} }) }} />
+                  onToggleComp2={(e) => { e.stopPropagation(); setPendingRelay3(prev => { const cur = room.id in prev ? prev[room.id] : (room.comp2On ?? false); const orig = room.comp2On ?? false; if (!cur === orig) { const n = {...prev}; delete n[room.id]; return n } return {...prev, [room.id]: !cur} }) }}
+                  noVfd={isDefrost}
+                  showDefrost={isDefrost && parseInt(room.id.replace('room-', ''), 10) <= DEFROST_MACHINES}
+                  onToggleDefrost={(e) => { e.stopPropagation(); if (!canEditRooms) return; const orig = rooms.find(x => x.id === room.id)?.defrostOn ?? false; setPendingDefrost(prev => { const cur = room.id in prev ? prev[room.id] : orig; if (!cur === orig) { const n = {...prev}; delete n[room.id]; return n } return {...prev, [room.id]: !cur} }) }} />
               ) : isMlh ? (
                 <MlhRoomCard room={room} isManual={!isAuto}
                   hasPendingComp={!isAuto && room.id in pendingRelay1}
