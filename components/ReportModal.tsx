@@ -723,6 +723,10 @@ const fileName = `Mech Air_Report_${deviceId.toLowerCase().startsWith('csm') ? '
 const roomKey = isAlarm ? 'S7' : (ROOM_PREFIX[roomId] ?? 'R1')
 const roomIdx = isAlarm ? 0 : parseInt(roomKey.replace('R', ''), 10)
 const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase().startsWith('csm')
+            // Combined (alarm) report: defrost units have only DEFROST_MACHINES machines, others 6
+            const isDefrost = isDefrostUnit(deviceId)
+            const alarmMachines = isDefrost ? DEFROST_MACHINES : 6
+            const defrostText = (rm: any) => rm?.defrost === undefined ? '' : (rm.defrost ? 'ON' : 'OFF')
 
             // Build one row per reading — uses extractMetric for per-metric values
             // and pulls per-reading trigger flags from the room object directly.
@@ -739,12 +743,13 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                     row['Alarm Temp (°C)'] = isFinite(s7.temp) ? parseFloat(s7.temp.toFixed(2)) : 0
                     row['Alarm Humid (%)'] = isFinite(s7.humidity) ? parseFloat(s7.humidity.toFixed(2)) : 0
                     let tempSum = 0, humidSum = 0, count = 0
-                    for (let m = 1; m <= 6; m++) {
+                    for (let m = 1; m <= alarmMachines; m++) {
                         const rm = (r as any)[`room${m}`] ?? {}
                         const mt = isFinite(rm.temp) ? rm.temp : 0
                         const mh = isFinite(rm.CO2) ? rm.CO2 : (isFinite(rm.humidity) ? rm.humidity : 0)
                         row[`M${m} Temp (°C)`] = parseFloat(mt.toFixed(2))
                         row[`M${m} Humid (%)`] = parseFloat(mh.toFixed(2))
+                        if (isDefrost) row[`M${m} Defrost`] = defrostText(rm)
                         if (deviceId.toLowerCase().startsWith('mlh500') && !isDefrostUnit(deviceId)) {
                           const vfdVal = rm?.vfd ?? 0
                           row[`M${m} VFD (%)`] = parseFloat((isFinite(vfdVal) ? vfdVal : 0).toFixed(1))
@@ -765,7 +770,7 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                       row['VFD (%)'] = parseFloat((isFinite(vfdVal) ? vfdVal : 0).toFixed(1))
                     }
                     if (isDefrostUnit(deviceId) && Number(roomIdx) >= 1 && Number(roomIdx) <= DEFROST_MACHINES) {
-                      row['Defrost'] = room?.defrost === undefined ? '' : (room.defrost ? 'ON' : 'OFF')
+                      row['Defrost'] = defrostText(room)
                     }
                     row['Event'] = ''
                 }
@@ -834,16 +839,20 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                 .map(({ _ts, _type, ...row }) => row)
 
             const wsData = utils.json_to_sheet(allRows)
+            // Per-machine column widths for the combined report (Temp, Humid, + Defrost on defrost units)
+            const perMachineCols = (): { wch: number }[] => {
+                const cols: { wch: number }[] = []
+                for (let m = 1; m <= alarmMachines; m++) {
+                    cols.push({ wch: 14 }, { wch: 14 })
+                    if (isDefrost) cols.push({ wch: 12 })
+                }
+                return cols
+            }
             if (isAlarm) {
                 wsData['!cols'] = [
                     { wch: 28 }, { wch: 10 },  // Date, Type
                     { wch: 16 }, { wch: 16 },   // Ambient Temp, Humid
-                    { wch: 14 }, { wch: 14 },   // M1
-                    { wch: 14 }, { wch: 14 },   // M2
-                    { wch: 14 }, { wch: 14 },   // M3
-                    { wch: 14 }, { wch: 14 },   // M4
-                    { wch: 14 }, { wch: 14 },   // M5
-                    { wch: 14 }, { wch: 14 },   // M6
+                    ...perMachineCols(),         // M1..Mn
                     { wch: 40 },                 // Event
                     { wch: 14 }, { wch: 14 },   // Avg Temp, Avg Humid
                 ]
@@ -863,9 +872,10 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                             'Alarm Temp (°C)': r['Alarm Temp (°C)'],
                             'Alarm Humid (%)': r['Alarm Humid (%)'],
                         }
-                        for (let m = 1; m <= 6; m++) {
+                        for (let m = 1; m <= alarmMachines; m++) {
                             row[`M${m} Temp (°C)`] = r[`M${m} Temp (°C)`]
                             row[`M${m} Humid (%)`] = r[`M${m} Humid (%)`]
+                            if (isDefrost) row[`M${m} Defrost`] = r[`M${m} Defrost`]
                         }
                         row['Avg Temp (°C)'] = r['Avg Temp (°C)']
                         row['Avg Humid (%)'] = r['Avg Humid (%)']
@@ -875,6 +885,7 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                     if (!isMlh) row['CO₂ (ppm)'] = r['CO₂ (ppm)']
                     row['Humidity (%)'] = r['Humidity (%)']
                     if (!isMlh) row['C₂H₄ / Ethylene (ppm)'] = r['C₂H₄ / Ethylene (ppm)']
+                    if (r['Defrost'] !== undefined) row['Defrost'] = r['Defrost']
                     return row
                 })
             const wsReadings = utils.json_to_sheet(readingsOnlyRows)
@@ -882,12 +893,8 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                 wsReadings['!cols'] = [
                     { wch: 28 },                 // Date
                     { wch: 16 }, { wch: 16 },   // Ambient
-                    { wch: 14 }, { wch: 14 },   // M1
-                    { wch: 14 }, { wch: 14 },   // M2
-                    { wch: 14 }, { wch: 14 },   // M3
-                    { wch: 14 }, { wch: 14 },   // M4
-                    { wch: 14 }, { wch: 14 },   // M5
-                    { wch: 14 }, { wch: 14 },   // M6
+                    ...Array.from({ length: alarmMachines }, () =>
+                        isDefrost ? [{ wch: 14 }, { wch: 14 }, { wch: 12 }] : [{ wch: 14 }, { wch: 14 }]).flat(),  // M1..Mn
                     { wch: 14 }, { wch: 14 },   // Avg
                 ]
             } else {
