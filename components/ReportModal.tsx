@@ -805,7 +805,10 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                             const sovOn = /SOV\s*ON/i.test(note)
                             const prefix = note.replace(/\s*SOV\s*(ON|OFF)/i, '').trim()
                             const makeRow = (eventText: string) => {
-                                const row: any = { _ts: ts, _type: 'event' as const, 'Date & Time': dateTime, 'Type': humanizeType(evt.eventType), 'Temperature (°C)': '', 'Humidity (%)': '' }
+                                // Combined (alarm) report has no Temperature / Humidity columns - only add them for machine reports
+                                const row: any = isAlarm
+                                    ? { _ts: ts, _type: 'event' as const, 'Date & Time': dateTime, 'Type': humanizeType(evt.eventType) }
+                                    : { _ts: ts, _type: 'event' as const, 'Date & Time': dateTime, 'Type': humanizeType(evt.eventType), 'Temperature (°C)': '', 'Humidity (%)': '' }
                                 row['Event'] = `[${evt.source || 'system'}] ${eventText}`
                                 return row
                             }
@@ -820,11 +823,14 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                             _type: 'event' as const,
                             'Date & Time': dateTime,
                             'Type': humanizeType(evt.eventType),
-                            'Temperature (°C)': '',
                         }
-                        if (!isMlh) row['CO₂ (ppm)'] = ''
-                        row['Humidity (%)'] = ''
-                        if (!isMlh) row['C₂H₄ / Ethylene (ppm)'] = ''
+                        // Combined (alarm) report has no Temperature / Humidity columns - only add them for room / machine reports
+                        if (!isAlarm) {
+                            row['Temperature (°C)'] = ''
+                            if (!isMlh) row['CO₂ (ppm)'] = ''
+                            row['Humidity (%)'] = ''
+                            if (!isMlh) row['C₂H₄ / Ethylene (ppm)'] = ''
+                        }
                         row['Event'] = `[${evt.source || 'system'}] ${note}`
                         return [row]
                     })
@@ -950,7 +956,9 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
 
             const infoRows = [
                 { 'Field': 'Device ID', 'Value': deviceId },
-                { 'Field': deviceId.toLowerCase().startsWith('mlh') ? 'Machine' : 'Room', 'Value': `${deviceId.toLowerCase().startsWith('mlh') ? 'Machine' : 'Room'} ${roomId}` },
+                isAlarm
+                    ? { 'Field': 'Report', 'Value': 'Alarm sensor + all machines (combined)' }
+                    : { 'Field': deviceId.toLowerCase().startsWith('mlh') ? 'Machine' : 'Room', 'Value': `${deviceId.toLowerCase().startsWith('mlh') ? 'Machine' : 'Room'} ${roomId}` },
                 { 'Field': 'Report Range', 'Value': rangeLabel },
                 { 'Field': 'Readings (rows)', 'Value': fetchedReadings.length },
                 { 'Field': 'Events Logged', 'Value': eventRows.length },
