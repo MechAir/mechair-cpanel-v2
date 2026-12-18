@@ -156,10 +156,11 @@ function RecipeStatusBlock({ room }: { room: RoomData }) {
 }
 
 // ── EMS Room Card ─────────────────────────────────────────────────────────────
-function EmsRoomCard({ room, isManual, hasPendingSov, hasPendingExh, hasPendingChange, onToggleSov, onToggleExh }: {
+function EmsRoomCard({ room, isManual, hasPendingSov, hasPendingExh, hasPendingChange, onToggleSov, onToggleExh, hooters }: {
   room: RoomData; isManual: boolean
   hasPendingSov?: boolean; hasPendingExh?: boolean; hasPendingChange?: boolean
   onToggleSov: (e: React.MouseEvent) => void; onToggleExh: (e: React.MouseEvent) => void
+  hooters?: { h1?: boolean; h2?: boolean }   // EMS Hooter 1 (C2H4) / Hooter 2 (CO2) - only units that report them
 }) {
   const bg = isManual ? 'bg-[#2B5F75] opacity-90' : room.isOn ? 'bg-[#4185B8]' : 'bg-[#2B5F75]'
   return (
@@ -204,6 +205,12 @@ function EmsRoomCard({ room, isManual, hasPendingSov, hasPendingExh, hasPendingC
         <span className={`flex-1 py-1.5 rounded-lg text-xs font-semibold text-center ${room.hxOn ? 'bg-purple-500/40 text-purple-200' : 'bg-white/10 text-white/40'}`}>Heat Exchanger {room.hxOn ? 'ON' : 'OFF'}</span>
         <span className={`flex-1 py-1.5 rounded-lg text-xs font-semibold text-center ${room.pfOn ? 'bg-yellow-500/40 text-yellow-200' : 'bg-white/10 text-white/40'}`}>Pressure Fan {room.pfOn ? 'ON' : 'OFF'}</span>
       </div>
+      {hooters && (hooters.h1 !== undefined || hooters.h2 !== undefined) && (
+        <div className="flex gap-2 mt-2">
+          <span className={`flex-1 py-1.5 rounded-lg text-xs font-semibold text-center ${hooters.h1 ? 'bg-red-500/50 text-red-100' : 'bg-white/10 text-white/40'}`}>Hooter 1 (C₂H₄) {hooters.h1 ? 'ON' : 'OFF'}</span>
+          <span className={`flex-1 py-1.5 rounded-lg text-xs font-semibold text-center ${hooters.h2 ? 'bg-red-500/50 text-red-100' : 'bg-white/10 text-white/40'}`}>Hooter 2 (CO₂) {hooters.h2 ? 'ON' : 'OFF'}</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -553,6 +560,7 @@ export default function DeviceRoomsPage() {
   const [enabledRooms, setEnabledRooms] = useState<Record<string, boolean>>({})
   const [s7Data, setS7Data] = useState<{ temp: number; humidity: number } | null>(null)
   const [sysFail, setSysFail] = useState<{ unit1: boolean; unit2: boolean }>({ unit1: false, unit2: false })
+  const [emsHooters, setEmsHooters] = useState<{ h1?: boolean; h2?: boolean }>({})   // EMS Hooter 1 (C2H4) / Hooter 2 (CO2)
   const [vfdDeviceOnline, setVfdDeviceOnline] = useState<boolean | null>(null)
   const [vfdExternalData, setVfdExternalData] = useState<Record<number, number>>({})  // room index → vfd %
   const [showVfdWifi, setShowVfdWifi] = useState(false)
@@ -681,13 +689,15 @@ export default function DeviceRoomsPage() {
       } else {
         // EMS nested shape: { room1: { temp, CO2, O2, c2h4 } }
         const r = reading[roomKey]
-        if (r) return { ...room, temp: r.temp ?? room.temp, co2: r.CO2 ?? room.co2, humid: r.O2 ?? room.humid, c2h4: r.c2h4 ?? room.c2h4 }
+        // humidity: new firmware sends "humidity", older EMS units send it as "O2"
+        if (r) return { ...room, temp: r.temp ?? room.temp, co2: r.CO2 ?? room.co2, humid: r.humidity ?? r.O2 ?? room.humid, c2h4: r.c2h4 ?? room.c2h4 }
         // EMS flat shape: { R1_temp, R1_CO2, ... }
         return {
           ...room,
           ...(reading[`R${idx}_temp`] !== undefined && { temp: reading[`R${idx}_temp`] }),
           ...(reading[`R${idx}_CO2`] !== undefined && { co2: reading[`R${idx}_CO2`] }),
           ...(reading[`R${idx}_O2`] !== undefined && { humid: reading[`R${idx}_O2`] }),
+          ...(reading[`R${idx}_humidity`] !== undefined && { humid: reading[`R${idx}_humidity`] }),
           ...(reading[`R${idx}_c2h4`] !== undefined && { c2h4: reading[`R${idx}_c2h4`] }),
         }
       }
@@ -713,6 +723,9 @@ export default function DeviceRoomsPage() {
           setIsAuto(stateData.data.mode === 'auto')
           if (isCsm && (stateData.data.sysFail1 !== undefined || stateData.data.sysFail2 !== undefined)) {
             setSysFail({ unit1: !!stateData.data.sysFail1, unit2: !!stateData.data.sysFail2 })
+          }
+          if (!isMlh && !isCsm && (stateData.data.hooter1On !== undefined || stateData.data.hooter2On !== undefined)) {
+            setEmsHooters({ h1: stateData.data.hooter1On, h2: stateData.data.hooter2On })
           }
         }
 
@@ -836,6 +849,10 @@ export default function DeviceRoomsPage() {
         }
       }
       if (topic.endsWith('/state')) {
+        // EMS hooters (device-wide, top level of the state message)
+        if (!isMlh && !isCsm && (payload.hooter1 !== undefined || payload.hooter2 !== undefined)) {
+          setEmsHooters(prev => ({ h1: payload.hooter1 ?? prev.h1, h2: payload.hooter2 ?? prev.h2 }))
+        }
         // Live relay state from device — merges SOV/Exh/Pump/HX/PF + any recipe fields
         if (payload.rooms) {
           setRooms(prev => prev.map(room => {
@@ -1434,7 +1451,8 @@ pushToast({ type: 'success', title: 'Mode Changed', message: `Switched to ${newM
                   hasPendingExh={!isAuto && room.id in pendingRelay2}
                   hasPendingChange={isAuto && room.id in pendingResetChanges}
                   onToggleSov={(e) => handleToggleRelay1(room.id, e)}
-                  onToggleExh={(e) => handleToggleRelay2(room.id, e)} />
+                  onToggleExh={(e) => handleToggleRelay2(room.id, e)}
+                  hooters={room.id === 'room-1' ? emsHooters : undefined} />
               )}
             </div>
           ))}
