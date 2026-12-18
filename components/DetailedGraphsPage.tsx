@@ -209,7 +209,8 @@ function extractMetric(reading: RangeReading, roomKey: string, metricKey: Metric
   if (metricKey === 'temp') return isFinite(room.temp) ? room.temp : 0
   if (metricKey === 'CO2') return isFinite(room.CO2) ? room.CO2 : (isFinite(room.humidity) ? room.humidity : 0)
   if (metricKey === 'vfd') return isFinite(room.vfd) ? room.vfd : 0
-  if (metricKey === 'O2') return isFinite(room.O2) ? room.O2 : 0
+  // EMS humidity: new firmware sends "humidity", older EMS units send it as "O2"
+  if (metricKey === 'O2') return isFinite(room.O2) ? room.O2 : (isFinite(room.humidity) ? room.humidity : 0)
   if (metricKey === 'C2H4') return isFinite(room.c2h4) ? room.c2h4 : 0
   return 0
 }
@@ -1525,7 +1526,7 @@ export default function DetailedGraphsPage() {
 
       const temp = Number(room.temp ?? 0)
       const co2 = Number(room.CO2 ?? room.humidity ?? 0)
-      const o2 = Number(room.O2 ?? 0)
+      const o2 = Number(room.O2 ?? room.humidity ?? 0)   // EMS humidity (new key "humidity", old "O2")
       const c2h4 = Number(room.c2h4 ?? 0)
       // Use relay state ref (updated by /state messages) for trigger flags
       const trigCO2 = relayStateRef.current.exhOn
