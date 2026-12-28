@@ -800,7 +800,23 @@ const isMlh = deviceId.toLowerCase().startsWith('mlh') || deviceId.toLowerCase()
                         evt.metric === currentRoomId ||
                         (!String(evt.metric).startsWith('room-'))
                     )
-                    eventRows = filteredEvents.flatMap((evt: any) => {
+                    // Calibration / offset changes are internal - never shown in reports.
+                    // Whole calibration events are dropped; in other settings events only the
+                    // "...offset: a -> b" parts are removed (event dropped if nothing is left).
+                    const hideOffsets = (evt: any): any | null => {
+                        const note = String(evt.note || '')
+                        if (String(evt.metric || '').toLowerCase() === 'calibration') return null
+                        if (/^\s*calibration\b/i.test(note)) return null
+                        if (!/offset/i.test(note)) return evt
+                        const cut = note.indexOf(': ')
+                        const head = cut >= 0 ? note.slice(0, cut + 2) : ''
+                        const body = cut >= 0 ? note.slice(cut + 2) : note
+                        const parts = body.split(', ').filter((p: string) => !/offset/i.test(p))
+                        if (parts.length === 0 || /offset/i.test(head)) return null
+                        return { ...evt, note: head + parts.join(', ') }
+                    }
+                    const visibleEvents = filteredEvents.map(hideOffsets).filter((e: any) => e !== null)
+                    eventRows = visibleEvents.flatMap((evt: any) => {
                         const ts = typeof evt.timestamp === 'number' ? evt.timestamp : new Date(evt.timestamp).getTime()
                         const dateTime = formatFullDate(typeof evt.timestamp === 'number' ? evt.timestamp : evt.timestamp)
                         const note = evt.note || evt.eventType || ''
